@@ -351,35 +351,70 @@ public static class Program
                     // 点播走 UI Automation + 鼠标双击，耗时且可能阻塞，放后台线程执行
                     _ = Task.Run(async () =>
                     {
-                        var played = QueueController.PlayTrack(ptitleStr, partistStr);
+                        // 双击前记录当前歌曲，用于之后校验是否切歌
+                        var before = await _smtc.GetSnapshotAsync();
+                        string beforeTitle = before?.Title ?? "";
+
+                        var result = QueueController.PlayTrack(ptitleStr, partistStr);
                         string err = "";
-                        if (!played)
+
+                        if (result == QueueController.PlayResult.Ok)
                         {
-                            err = "未在待播清单中找到匹配曲目或窗口未就绪";
-                        }
-                        else
-                        {
-                            // 双击后校验是否真的切歌（读 SMTC 标题变化），最多等 3 秒
+                            // 双击已发出，校验是否真切歌（最多等 4 秒）
                             bool switched = false;
-                            for (int i = 0; i < 12; i++)
+                            for (int i = 0; i < 16; i++)
                             {
                                 await Task.Delay(250);
                                 var snap = await _smtc.GetSnapshotAsync();
-                                if (snap != null && !string.IsNullOrEmpty(snap.Title) &&
-                                    snap.Title != ptitleStr &&
-                                    (string.IsNullOrEmpty(partistStr) || (snap.Artist ?? "").Contains(partistStr) || partistStr.Contains(snap.Artist ?? "")))
+                                if (snap != null && !string.IsNullOrEmpty(snap.Title) && snap.Title != beforeTitle)
                                 {
                                     switched = true;
                                     break;
                                 }
                             }
-                            if (!switched)
+
+                            if (switched)
                             {
-                                // 双击已发出但标题未变：可能是窗口焦点问题，提示用户
-                                err = "已发送双击但未能确认切歌（Apple Music 窗口可能未在前台）";
+                                // 切歌成功
+                            }
+                            else
+                            {
+                                // 双击已发但标题未变，自动重试一次
+                                var retry = QueueController.PlayTrack(ptitleStr, partistStr);
+                                if (retry == QueueController.PlayResult.Ok)
+                                {
+                                    switched = false;
+                                    for (int i = 0; i < 16; i++)
+                                    {
+                                        await Task.Delay(250);
+                                        var snap = await _smtc.GetSnapshotAsync();
+                                        if (snap != null && !string.IsNullOrEmpty(snap.Title) && snap.Title != beforeTitle)
+                                        {
+                                            switched = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (!switched)
+                                {
+                                    err = "已双击但未能确认切歌，请确认 Apple Music 窗口未遮挡";
+                                }
                             }
                         }
-                        await _hub.SendAsync(ws, new { type = "playtrack_result", ok = played && string.IsNullOrEmpty(err), title = ptitleStr, artist = partistStr, error = err });
+                        else
+                        {
+                            err = result switch
+                            {
+                                QueueController.PlayResult.WindowNotFound => "找不到 Apple Music 窗口",
+                                QueueController.PlayResult.QueueNotOpen => "无法打开待播清单面板",
+                                QueueController.PlayResult.TrackNotFound => "待播清单里找不到该曲目（可能已播放完移入历史）",
+                                QueueController.PlayResult.InvalidCoordinate => "窗口坐标无效，无法定位曲目",
+                                _ => "点播失败"
+                            };
+                        }
+
+                        bool ok = result == QueueController.PlayResult.Ok && string.IsNullOrEmpty(err);
+                        await _hub.SendAsync(ws, new { type = "playtrack_result", ok = ok, title = ptitleStr, artist = partistStr, error = err });
                     });
                     break;
 

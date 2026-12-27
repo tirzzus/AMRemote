@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -27,6 +28,21 @@ public static class QueueController
     private const string QueueListId = "PlayQueueListView";
     private const string UpNextTab = "待播清单";
     private const string HistoryTab = "历史记录";
+
+    // 点播诊断日志：写到 %LOCALAPPDATA%\AMRemote\playtrack.log，用于排查「有时行有时不行」
+    private static readonly string LogPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "AMRemote", "playtrack.log");
+
+    private static void Log(string msg)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
+            File.AppendAllText(LogPath, $"[{DateTime.Now:HH:mm:ss.fff}] {msg}\n");
+        }
+        catch { }
+    }
 
     public sealed class QueueTrack
     {
@@ -78,7 +94,7 @@ public static class QueueController
             if (btn.TryGetCurrentPattern(TogglePattern.Pattern, out object po) && po is TogglePattern tg)
             {
                 tg.Toggle();
-                Thread.Sleep(600);
+                Thread.Sleep(250);
                 return true;
             }
             return false;
@@ -87,21 +103,31 @@ public static class QueueController
     }
 
     /// <summary>切换到指定标签（待播清单/历史记录）。返回是否成功。</summary>
-    private static bool SwitchTab(AutomationElement win, string tabName)
+    private static bool SwitchTab(AutomationElement win, string tabName, bool log = false)
     {
         try
         {
             var btn = FindByName(win, tabName);
-            if (btn == null) return false;
+            if (btn == null) { if (log) Log($"SwitchTab: 找不到标签按钮 '{tabName}'"); return false; }
             if (btn.TryGetCurrentPattern(TogglePattern.Pattern, out object po) && po is TogglePattern tg)
             {
+                var state = tg.Current.ToggleState;
+                if (log) Log($"SwitchTab: '{tabName}' 当前 ToggleState={state}");
+                // 已在选中态就不再切换（避免把已选中的标签切走）
+                if (state == ToggleState.On)
+                {
+                    if (log) Log($"SwitchTab: '{tabName}' 已是选中态，不做切换");
+                    Thread.Sleep(300);
+                    return true;
+                }
                 tg.Toggle();
-                Thread.Sleep(600);
+                Thread.Sleep(500);
                 return true;
             }
+            if (log) Log($"SwitchTab: '{tabName}' 不支持 TogglePattern");
             return false;
         }
-        catch { return false; }
+        catch (Exception ex) { if (log) Log($"SwitchTab 异常: {ex.Message}"); return false; }
     }
 
     /// <summary>
@@ -162,73 +188,138 @@ public static class QueueController
         }
     }
 
+    /// <summary>点播结果枚举：区分不同失败原因，便于上层给出明确提示。</summary>
+    public enum PlayResult
+    {
+        Ok,                 // 已发出双击
+        WindowNotFound,     // 找不到 Apple Music 窗口
+        QueueNotOpen,       // 队列面板无法打开
+        TrackNotFound,      // 在列表里找不到匹配曲目
+        InvalidCoordinate,  // 双击坐标无效（窗口不可见/未就绪）
+        Failed              // 其他异常
+    }
+
     /// <summary>
     /// 点播：跳到待播清单中的某首歌（按标题+艺人匹配）。
-    /// 实测：SelectionItem.Select() 只高亮不播放，需模拟鼠标双击在 ListItem 中心点。
-    /// 双击坐标来自 BoundingRectangle 中心（语义化定位派生，非硬编码坐标）。
-    /// 要求 Apple Music 窗口可见；最小化时先恢复窗口。
-    /// 稳定性增强：恢复窗口后轮询确认「队列面板真正打开且坐标有效」再双击，
-    /// 消除固定 Sleep 死等带来的「窗口未就绪就点空」问题。
+    /// 流程：检查当前状态（是否已就绪）→ 必要时还原窗口 → 确保队列面板/标签 → 双击 → 返回结果。
+    /// 关键：不再盲目还原窗口（避免无谓的窗口闪烁），先判断列表是否已经可用。
     /// </summary>
-    public static bool PlayTrack(string title, string artist)
+    public static PlayResult PlayTrack(string title, string artist)
     {
         try
         {
+            Log($"===== PlayTrack 开始: title='{title}', artist='{artist}' =====");
+
             var win = FindWindow();
-            if (win == null) return false;
+            if (win == null) { Log("窗口未找到 → WindowNotFound"); return PlayResult.WindowNotFound; }
 
-            // 恢复窗口到前台（最小化时坐标在屏幕外，必须恢复）
-            RestoreWindow(win);
+            // 判断窗口当前是否「可见且坐标真实」
+            bool windowReady = !win.Current.IsOffscreen &&
+                               !win.Current.BoundingRectangle.IsEmpty &&
+                               win.Current.BoundingRectangle.Width > 0;
 
-            // 轮询等待窗口真正就绪（队列面板打开 + 列表可见），最多等 3 秒
             AutomationElement? list = null;
-            for (int i = 0; i < 12; i++)
-            {
-                win = FindWindow();
-                if (win != null)
-                {
-                    list = FindById(win, QueueListId);
-                    if (list != null && !list.Current.IsOffscreen)
-                        break;
-                }
-                Thread.Sleep(250);
-            }
-            if (win == null || list == null) return false;
 
-            // 确保在待播清单标签（历史记录标签下列表内容不同，点播需在待播清单）
-            SwitchTab(win, UpNextTab);
+            // 优先：如果窗口已就绪，直接找列表（避免无谓还原）
+            if (windowReady)
+            {
+                list = FindById(win, QueueListId);
+                Log($"窗口已就绪，直接找列表: {(list != null ? "找到" : "未找到")}");
+            }
+
+            // 若窗口不可见（最小化）或其列表不可用，则还原窗口并等待窗口坐标就绪
+            if (list == null)
+            {
+                Log("窗口未就绪或列表不可用 → 执行 RestoreWindow");
+                RestoreWindow(win);
+
+                // 等窗口坐标真正就绪（通常瞬时；最多 2 秒，不做无谓的 5 秒长等）
+                for (int i = 0; i < 8; i++)
+                {
+                    win = FindWindow();
+                    if (win != null && !win.Current.IsOffscreen)
+                    {
+                        var wr = win.Current.BoundingRectangle;
+                        if (!wr.IsEmpty && wr.Width > 0 && wr.Height > 0)
+                            break;
+                    }
+                    Thread.Sleep(250);
+                }
+            }
+
+            if (win == null) { Log("还原后窗口消失 → WindowNotFound"); return PlayResult.WindowNotFound; }
+
+            // 窗口就绪后：若列表还不可用，立刻尝试通过队列按钮打开（不先白等）
+            if (list == null)
+            {
+                list = FindById(win, QueueListId);
+                if (list == null)
+                {
+                    Log("列表不可用 → 立刻 EnsureQueueOpen（不白等）");
+                    EnsureQueueOpen(win);
+                    for (int i = 0; i < 12; i++)
+                    {
+                        win = FindWindow();
+                        if (win != null)
+                        {
+                            list = FindById(win, QueueListId);
+                            if (list != null && !list.Current.IsOffscreen) { Log("EnsureQueueOpen 后列表就绪"); break; }
+                        }
+                        Thread.Sleep(200);
+                    }
+                }
+            }
+            if (win == null || list == null) { Log("列表无法就绪 → QueueNotOpen"); return PlayResult.QueueNotOpen; }
+
+            // 确保在待播清单标签
+            SwitchTab(win, UpNextTab, log: true);
+            Thread.Sleep(300);
 
             // 重新定位列表（切标签后引用可能失效）
             win = FindWindow();
-            if (win == null) return false;
+            if (win == null) { Log("切标签后窗口消失 → WindowNotFound"); return PlayResult.WindowNotFound; }
             list = FindById(win, QueueListId);
-            if (list == null) return false;
+            if (list == null) { Log("切标签后列表消失 → QueueNotOpen"); return PlayResult.QueueNotOpen; }
 
+            // 遍历找匹配项
             var items = list.FindAll(TreeScope.Children, Condition.TrueCondition);
+            Log($"待播清单项数: {items.Count}");
             foreach (AutomationElement it in items)
             {
                 var track = ParseTrackFromListItem(it);
                 if (track == null) continue;
-                // 标题精确匹配（艺人做宽松匹配，避免艺人名格式差异）
-                if (track.Title == title &&
-                    (string.IsNullOrEmpty(artist) || track.Artist.Contains(artist) || artist.Contains(track.Artist)))
-                {
-                    // 模拟双击在 ListItem 中心点
-                    var rect = it.Current.BoundingRectangle;
-                    if (rect.IsEmpty) return false;
-                    int cx = (int)(rect.X + rect.Width / 2);
-                    int cy = (int)(rect.Y + rect.Height / 2);
-                    if (cx < 0 || cy < 0) return false; // 坐标无效（窗口不可见）
+                if (track.Title != title) continue;
+                if (!string.IsNullOrEmpty(artist) &&
+                    !track.Artist.Contains(artist) && !artist.Contains(track.Artist))
+                    continue;
 
-                    DoubleClick(cx, cy);
-                    return true;
+                // 取双击坐标（此时窗口已确认可见且前台，坐标应真实）
+                var rect = it.Current.BoundingRectangle;
+                if (rect.IsEmpty) { Log("坐标为空 → InvalidCoordinate"); return PlayResult.InvalidCoordinate; }
+                int cx = (int)(rect.X + rect.Width / 2);
+                int cy = (int)(rect.Y + rect.Height / 2);
+                if (cx < 0 || cy < 0 || cx > 10000 || cy > 10000)
+                {
+                    Log($"坐标无效 ({cx},{cy}) → InvalidCoordinate"); return PlayResult.InvalidCoordinate;
                 }
+
+                // 双击前最后确认前台
+                var fgHwnd = (IntPtr)win.Current.NativeWindowHandle;
+                SetForegroundWindow(fgHwnd);
+                Thread.Sleep(150);
+
+                Log($"找到曲目 '{track.Title}'，双击坐标 ({cx},{cy})");
+                DoubleClick(cx, cy);
+                Log("双击已发出 → Ok");
+                return PlayResult.Ok;
             }
-            return false;
+            Log($"未找到匹配曲目 '{title}' → TrackNotFound");
+            return PlayResult.TrackNotFound;
         }
-        catch
+        catch (Exception ex)
         {
-            return false;
+            Log($"异常: {ex.Message} → Failed");
+            return PlayResult.Failed;
         }
     }
 
@@ -343,20 +434,33 @@ public static class QueueController
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    private static readonly IntPtr HWND_TOP = IntPtr.Zero;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+
     private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
     private const uint MOUSEEVENTF_LEFTUP = 0x0004;
     private const int SW_RESTORE = 9;
 
-    /// <summary>恢复 Apple Music 窗口到前台（最小化时坐标在屏幕外，点播前必须恢复）。</summary>
+    /// <summary>
+    /// 恢复 Apple Music 窗口到前台并置顶。
+    /// 最小化时坐标在屏幕外，点播前必须恢复；置顶确保盖过其他窗口。
+    /// </summary>
     private static void RestoreWindow(AutomationElement win)
     {
         try
         {
             var hwnd = (IntPtr)win.Current.NativeWindowHandle;
-            ShowWindow(hwnd, SW_RESTORE);
-            Thread.Sleep(150);
-            SetForegroundWindow(hwnd);
-            Thread.Sleep(150);
+            ShowWindow(hwnd, SW_RESTORE);      // 还原（若最小化）
+            Thread.Sleep(120);
+            SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW); // 置顶
+            Thread.Sleep(120);
+            SetForegroundWindow(hwnd);         // 置前台
+            Thread.Sleep(120);
         }
         catch { }
     }
