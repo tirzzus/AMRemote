@@ -528,7 +528,8 @@
       item.appendChild(dur);
 
       item.addEventListener('click', () => {
-        send({ type: 'playtrack', title: t.Title, artist: t.Artist });
+        // 带上当前所在标签（upnext/history），服务端可优先在该标签查找
+        send({ type: 'playtrack', title: t.Title, artist: t.Artist, kind: queueKind });
         // 视觉反馈：立即高亮该项 + 提示点播中
         Array.from(queueList.children).forEach(c => c.classList.remove('playing'));
         item.classList.add('playing');

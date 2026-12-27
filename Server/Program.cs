@@ -348,6 +348,7 @@ public static class Program
                     var partist = msg.TryGetProperty("artist", out var pa) ? pa.GetString() : "";
                     var ptitleStr = ptitle ?? "";
                     var partistStr = partist ?? "";
+                    var pkind = msg.TryGetProperty("kind", out var pk) ? (pk.GetString() ?? "") : "";
                     // 点播走 UI Automation + 鼠标双击，耗时且可能阻塞，放后台线程执行
                     _ = Task.Run(async () =>
                     {
@@ -355,49 +356,25 @@ public static class Program
                         var before = await _smtc.GetSnapshotAsync();
                         string beforeTitle = before?.Title ?? "";
 
-                        var result = QueueController.PlayTrack(ptitleStr, partistStr);
+                        var result = QueueController.PlayTrack(ptitleStr, partistStr, pkind);
                         string err = "";
 
                         if (result == QueueController.PlayResult.Ok)
                         {
-                            // 双击已发出，校验是否真切歌（最多等 4 秒）
-                            bool switched = false;
-                            for (int i = 0; i < 16; i++)
+                            // 双击已发出，校验是否真的切到了目标歌（轮询最多 8 秒，给 SMTC 足够刷新时间）
+                            bool switched = await WaitForTrackSwitchAsync(ptitleStr, beforeTitle, 32);
+                            if (!switched)
                             {
-                                await Task.Delay(250);
-                                var snap = await _smtc.GetSnapshotAsync();
-                                if (snap != null && !string.IsNullOrEmpty(snap.Title) && snap.Title != beforeTitle)
-                                {
-                                    switched = true;
-                                    break;
-                                }
-                            }
-
-                            if (switched)
-                            {
-                                // 切歌成功
-                            }
-                            else
-                            {
-                                // 双击已发但标题未变，自动重试一次
-                                var retry = QueueController.PlayTrack(ptitleStr, partistStr);
+                                // 没确认到 → 自动重试一次
+                                var retry = QueueController.PlayTrack(ptitleStr, partistStr, pkind);
                                 if (retry == QueueController.PlayResult.Ok)
                                 {
-                                    switched = false;
-                                    for (int i = 0; i < 16; i++)
-                                    {
-                                        await Task.Delay(250);
-                                        var snap = await _smtc.GetSnapshotAsync();
-                                        if (snap != null && !string.IsNullOrEmpty(snap.Title) && snap.Title != beforeTitle)
-                                        {
-                                            switched = true;
-                                            break;
-                                        }
-                                    }
+                                    switched = await WaitForTrackSwitchAsync(ptitleStr, beforeTitle, 32);
                                 }
+                                // 即使未确认，双击已经发出，仍视为「已尝试点播」（不误报失败）
                                 if (!switched)
                                 {
-                                    err = "已双击但未能确认切歌，请确认 Apple Music 窗口未遮挡";
+                                    err = "已双击，但未能确认切歌（Apple Music 窗口可能被遮挡或反应较慢）";
                                 }
                             }
                         }
@@ -406,8 +383,8 @@ public static class Program
                             err = result switch
                             {
                                 QueueController.PlayResult.WindowNotFound => "找不到 Apple Music 窗口",
-                                QueueController.PlayResult.QueueNotOpen => "无法打开待播清单面板",
-                                QueueController.PlayResult.TrackNotFound => "待播清单里找不到该曲目（可能已播放完移入历史）",
+                                QueueController.PlayResult.QueueNotOpen => "无法打开队列面板",
+                                QueueController.PlayResult.TrackNotFound => "两个列表里都找不到该曲目",
                                 QueueController.PlayResult.InvalidCoordinate => "窗口坐标无效，无法定位曲目",
                                 _ => "点播失败"
                             };
@@ -428,6 +405,24 @@ public static class Program
         {
             Log($"消息处理错误: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// 轮询等待「切到了目标歌曲」：SMTC 标题变化（或标题匹配目标）即视为成功。
+    /// 最多等 tries × 250ms。
+    /// </summary>
+    private static async Task<bool> WaitForTrackSwitchAsync(string targetTitle, string beforeTitle, int tries)
+    {
+        for (int i = 0; i < tries; i++)
+        {
+            await Task.Delay(250);
+            var snap = await _smtc.GetSnapshotAsync();
+            if (snap == null || string.IsNullOrEmpty(snap.Title)) continue;
+            // 标题变成目标歌（或至少变了）即视为切歌成功
+            if (snap.Title == targetTitle || snap.Title != beforeTitle)
+                return true;
+        }
+        return false;
     }
 
     private static async Task HandleControl(WebSocket ws, JsonElement msg)

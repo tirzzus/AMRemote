@@ -200,11 +200,11 @@ public static class QueueController
     }
 
     /// <summary>
-    /// 点播：跳到待播清单中的某首歌（按标题+艺人匹配）。
-    /// 流程：检查当前状态（是否已就绪）→ 必要时还原窗口 → 确保队列面板/标签 → 双击 → 返回结果。
-    /// 关键：不再盲目还原窗口（避免无谓的窗口闪烁），先判断列表是否已经可用。
+    /// 点播：跳到某首歌（按标题+艺人匹配）。
+    /// preferredKind = 用户点播时所在标签（"upnext" / "history"），优先在该标签查找。
+    /// 流程：检查当前状态 → 必要时还原窗口 → 确保队列面板 → 按标签查找 → 双击 → 返回结果。
     /// </summary>
-    public static PlayResult PlayTrack(string title, string artist)
+    public static PlayResult PlayTrack(string title, string artist, string preferredKind = "")
     {
         try
         {
@@ -271,49 +271,80 @@ public static class QueueController
             }
             if (win == null || list == null) { Log("列表无法就绪 → QueueNotOpen"); return PlayResult.QueueNotOpen; }
 
-            // 确保在待播清单标签
-            SwitchTab(win, UpNextTab, log: true);
-            Thread.Sleep(300);
-
-            // 重新定位列表（切标签后引用可能失效）
-            win = FindWindow();
-            if (win == null) { Log("切标签后窗口消失 → WindowNotFound"); return PlayResult.WindowNotFound; }
-            list = FindById(win, QueueListId);
-            if (list == null) { Log("切标签后列表消失 → QueueNotOpen"); return PlayResult.QueueNotOpen; }
-
-            // 遍历找匹配项
-            var items = list.FindAll(TreeScope.Children, Condition.TrueCondition);
-            Log($"待播清单项数: {items.Count}");
-            foreach (AutomationElement it in items)
+            // 在「待播清单」和「历史记录」两个标签里查找（用户在哪个标签点的歌都要能播）
+            // 优先查用户点播时所在的标签（preferredKind），其次查当前选中标签，最后兜底
+            var candidates = new List<string>();
+            if (preferredKind == "history") { candidates.Add(HistoryTab); candidates.Add(UpNextTab); }
+            else if (preferredKind == "upnext") { candidates.Add(UpNextTab); candidates.Add(HistoryTab); }
+            else
             {
-                var track = ParseTrackFromListItem(it);
-                if (track == null) continue;
-                if (track.Title != title) continue;
-                if (!string.IsNullOrEmpty(artist) &&
-                    !track.Artist.Contains(artist) && !artist.Contains(track.Artist))
-                    continue;
-
-                // 取双击坐标（此时窗口已确认可见且前台，坐标应真实）
-                var rect = it.Current.BoundingRectangle;
-                if (rect.IsEmpty) { Log("坐标为空 → InvalidCoordinate"); return PlayResult.InvalidCoordinate; }
-                int cx = (int)(rect.X + rect.Width / 2);
-                int cy = (int)(rect.Y + rect.Height / 2);
-                if (cx < 0 || cy < 0 || cx > 10000 || cy > 10000)
+                try
                 {
-                    Log($"坐标无效 ({cx},{cy}) → InvalidCoordinate"); return PlayResult.InvalidCoordinate;
+                    var upBtn = FindByName(win, UpNextTab);
+                    if (upBtn != null && upBtn.TryGetCurrentPattern(TogglePattern.Pattern, out var upPo) && upPo is TogglePattern upTg)
+                    {
+                        if (upTg.Current.ToggleState == ToggleState.On) { candidates.Add(UpNextTab); candidates.Add(HistoryTab); }
+                        else { candidates.Add(HistoryTab); candidates.Add(UpNextTab); }
+                    }
                 }
-
-                // 双击前最后确认前台
-                var fgHwnd = (IntPtr)win.Current.NativeWindowHandle;
-                SetForegroundWindow(fgHwnd);
-                Thread.Sleep(150);
-
-                Log($"找到曲目 '{track.Title}'，双击坐标 ({cx},{cy})");
-                DoubleClick(cx, cy);
-                Log("双击已发出 → Ok");
-                return PlayResult.Ok;
+                catch { }
+                if (candidates.Count == 0) { candidates.Add(UpNextTab); candidates.Add(HistoryTab); }
             }
-            Log($"未找到匹配曲目 '{title}' → TrackNotFound");
+            Log($"查找顺序: [{string.Join(", ", candidates)}] (preferredKind='{preferredKind}')");
+
+            foreach (var tabName in candidates)
+            {
+                // 切到该标签（SwitchTab 内部会检查 ToggleState，已是选中态就不动）
+                SwitchTab(win, tabName, log: true);
+                Thread.Sleep(300);
+
+                // 切标签后重新定位窗口与列表（引用可能失效，列表内容也会变化）
+                win = FindWindow();
+                if (win == null) { Log("切标签后窗口消失 → WindowNotFound"); return PlayResult.WindowNotFound; }
+                list = FindById(win, QueueListId);
+                if (list == null) { Log($"[{tabName}] 列表消失 → QueueNotOpen"); continue; }
+
+                // 重新读取列表项（每次切标签后都基于最新快照，避免旧引用/旧位置）
+                var items = list.FindAll(TreeScope.Children, Condition.TrueCondition);
+                Log($"[{tabName}] 项数: {items.Count}");
+
+                foreach (AutomationElement it in items)
+                {
+                    // 快速过滤：先读 Name 属性（便宜），不包含目标歌名就跳过（避免解析 200 项）
+                    string quickName = it.Current.Name ?? "";
+                    if (!quickName.Contains(title, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var track = ParseTrackFromListItem(it);
+                    if (track == null) continue;
+                    if (!string.Equals(track.Title, title, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!string.IsNullOrEmpty(artist) &&
+                        !track.Artist.Contains(artist, StringComparison.OrdinalIgnoreCase) &&
+                        !artist.Contains(track.Artist, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    // 取双击坐标：此时坐标由「刚读取的列表项」实时算出，是最新位置
+                    var rect = it.Current.BoundingRectangle;
+                    if (rect.IsEmpty) { Log("坐标为空 → InvalidCoordinate"); return PlayResult.InvalidCoordinate; }
+                    int cx = (int)(rect.X + rect.Width / 2);
+                    int cy = (int)(rect.Y + rect.Height / 2);
+                    if (cx < 0 || cy < 0 || cx > 10000 || cy > 10000)
+                    {
+                        Log($"坐标无效 ({cx},{cy}) → InvalidCoordinate"); return PlayResult.InvalidCoordinate;
+                    }
+
+                    // 双击前最后确认前台
+                    var fgHwnd = (IntPtr)win.Current.NativeWindowHandle;
+                    SetForegroundWindow(fgHwnd);
+                    Thread.Sleep(150);
+
+                    Log($"在 [{tabName}] 找到曲目 '{track.Title}'，双击坐标 ({cx},{cy})");
+                    DoubleClick(cx, cy);
+                    Log("双击已发出 → Ok");
+                    return PlayResult.Ok;
+                }
+            }
+            Log($"两个标签都未找到匹配曲目 '{title}' → TrackNotFound");
             return PlayResult.TrackNotFound;
         }
         catch (Exception ex)
