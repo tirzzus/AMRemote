@@ -39,6 +39,7 @@
       'unknown_song': '未知歌曲',
       'played': '已播放',
       'cannot_play': '无法播放该曲目',
+      'playing_track': '点播中…',
       'seek_to': '已跳转到 '
     },
     en: {
@@ -66,6 +67,7 @@
       'unknown_song': 'Unknown song',
       'played': 'Now playing',
       'cannot_play': 'Cannot play this track',
+      'playing_track': 'Playing…',
       'seek_to': 'Jumped to '
     }
   };
@@ -315,9 +317,9 @@
           // 跳播后刷新队列（当前项高亮会变化）
           requestQueue(queueKind);
         } else {
-          capNote.textContent = t('cannot_play');
+          capNote.textContent = msg.error || t('cannot_play');
         }
-        setTimeout(() => { capNote.textContent = ''; }, 1500);
+        setTimeout(() => { capNote.textContent = ''; }, 2500);
         break;
     }
   }
@@ -527,9 +529,10 @@
 
       item.addEventListener('click', () => {
         send({ type: 'playtrack', title: t.Title, artist: t.Artist });
-        // 视觉反馈：立即高亮该项
+        // 视觉反馈：立即高亮该项 + 提示点播中
         Array.from(queueList.children).forEach(c => c.classList.remove('playing'));
         item.classList.add('playing');
+        capNote.textContent = t('playing_track');
       });
 
       frag.appendChild(item);

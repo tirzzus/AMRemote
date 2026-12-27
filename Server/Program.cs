@@ -327,13 +327,18 @@ public static class Program
                 case "getqueue":
                     if (!session.Authed) break;
                     var kind = msg.TryGetProperty("kind", out var kp) ? kp.GetString() : "upnext";
-                    var queue = QueueController.GetQueue(kind == "history" ? "history" : "upnext");
-                    await _hub.SendAsync(ws, new
+                    var queueKind = kind == "history" ? "history" : "upnext";
+                    // 队列读取走 UI Automation，可能耗时，放后台线程避免阻塞 WS 推送
+                    _ = Task.Run(async () =>
                     {
-                        type = "queue",
-                        kind = kind == "history" ? "history" : "upnext",
-                        ok = queue != null,
-                        items = queue ?? new System.Collections.Generic.List<QueueController.QueueTrack>(),
+                        var queue = QueueController.GetQueue(queueKind);
+                        await _hub.SendAsync(ws, new
+                        {
+                            type = "queue",
+                            kind = queueKind,
+                            ok = queue != null,
+                            items = queue ?? new System.Collections.Generic.List<QueueController.QueueTrack>(),
+                        });
                     });
                     break;
 
@@ -341,8 +346,41 @@ public static class Program
                     if (!session.Authed) break;
                     var ptitle = msg.TryGetProperty("title", out var pt) ? pt.GetString() : "";
                     var partist = msg.TryGetProperty("artist", out var pa) ? pa.GetString() : "";
-                    var played = QueueController.PlayTrack(ptitle ?? "", partist ?? "");
-                    await _hub.SendAsync(ws, new { type = "playtrack_result", ok = played, title = ptitle, artist = partist });
+                    var ptitleStr = ptitle ?? "";
+                    var partistStr = partist ?? "";
+                    // 点播走 UI Automation + 鼠标双击，耗时且可能阻塞，放后台线程执行
+                    _ = Task.Run(async () =>
+                    {
+                        var played = QueueController.PlayTrack(ptitleStr, partistStr);
+                        string err = "";
+                        if (!played)
+                        {
+                            err = "未在待播清单中找到匹配曲目或窗口未就绪";
+                        }
+                        else
+                        {
+                            // 双击后校验是否真的切歌（读 SMTC 标题变化），最多等 3 秒
+                            bool switched = false;
+                            for (int i = 0; i < 12; i++)
+                            {
+                                await Task.Delay(250);
+                                var snap = await _smtc.GetSnapshotAsync();
+                                if (snap != null && !string.IsNullOrEmpty(snap.Title) &&
+                                    snap.Title != ptitleStr &&
+                                    (string.IsNullOrEmpty(partistStr) || (snap.Artist ?? "").Contains(partistStr) || partistStr.Contains(snap.Artist ?? "")))
+                                {
+                                    switched = true;
+                                    break;
+                                }
+                            }
+                            if (!switched)
+                            {
+                                // 双击已发出但标题未变：可能是窗口焦点问题，提示用户
+                                err = "已发送双击但未能确认切歌（Apple Music 窗口可能未在前台）";
+                            }
+                        }
+                        await _hub.SendAsync(ws, new { type = "playtrack_result", ok = played && string.IsNullOrEmpty(err), title = ptitleStr, artist = partistStr, error = err });
+                    });
                     break;
 
                 case "ping":

@@ -167,6 +167,8 @@ public static class QueueController
     /// 实测：SelectionItem.Select() 只高亮不播放，需模拟鼠标双击在 ListItem 中心点。
     /// 双击坐标来自 BoundingRectangle 中心（语义化定位派生，非硬编码坐标）。
     /// 要求 Apple Music 窗口可见；最小化时先恢复窗口。
+    /// 稳定性增强：恢复窗口后轮询确认「队列面板真正打开且坐标有效」再双击，
+    /// 消除固定 Sleep 死等带来的「窗口未就绪就点空」问题。
     /// </summary>
     public static bool PlayTrack(string title, string artist)
     {
@@ -177,20 +179,29 @@ public static class QueueController
 
             // 恢复窗口到前台（最小化时坐标在屏幕外，必须恢复）
             RestoreWindow(win);
-            win = FindWindow(); // 还原后重新拿引用
-            if (win == null) return false;
 
-            // 还原窗口会关闭队列面板，重新打开
-            EnsureQueueOpen(win);
-            win = FindWindow();
-            if (win == null) return false;
+            // 轮询等待窗口真正就绪（队列面板打开 + 列表可见），最多等 3 秒
+            AutomationElement? list = null;
+            for (int i = 0; i < 12; i++)
+            {
+                win = FindWindow();
+                if (win != null)
+                {
+                    list = FindById(win, QueueListId);
+                    if (list != null && !list.Current.IsOffscreen)
+                        break;
+                }
+                Thread.Sleep(250);
+            }
+            if (win == null || list == null) return false;
 
-            // 确保在待播清单标签
+            // 确保在待播清单标签（历史记录标签下列表内容不同，点播需在待播清单）
             SwitchTab(win, UpNextTab);
+
+            // 重新定位列表（切标签后引用可能失效）
             win = FindWindow();
             if (win == null) return false;
-
-            var list = FindById(win, QueueListId);
+            list = FindById(win, QueueListId);
             if (list == null) return false;
 
             var items = list.FindAll(TreeScope.Children, Condition.TrueCondition);
@@ -343,9 +354,9 @@ public static class QueueController
         {
             var hwnd = (IntPtr)win.Current.NativeWindowHandle;
             ShowWindow(hwnd, SW_RESTORE);
-            Thread.Sleep(400);
+            Thread.Sleep(150);
             SetForegroundWindow(hwnd);
-            Thread.Sleep(200);
+            Thread.Sleep(150);
         }
         catch { }
     }
