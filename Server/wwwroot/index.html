@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="AM Remote" />
+  <title>AM Remote</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="icon.png" />
+</head>
+<body>
+  <!-- 配对页 -->
+  <div id="pairScreen" class="screen hidden">
+    <div class="pair-box">
+      <h1>AM Remote</h1>
+      <p class="sub" data-i18n="connect_pc">连接你的电脑</p>
+      <input id="pinInput" type="tel" inputmode="numeric" maxlength="6" placeholder="6 位配对码" data-i18n-ph="pin_placeholder" />
+      <button id="pairBtn" class="btn-primary" data-i18n="pair">配对</button>
+      <p id="pairError" class="error hidden"></p>
+    </div>
+  </div>
+
+  <!-- 主控制页 -->
+  <div id="mainScreen" class="screen">
+    <div class="statusbar">
+      <!-- 连接状态用图标语言：绿点=已连接，灰点=连接中，红点=断开 -->
+      <span id="connDot" class="dot" title="连接状态" data-i18n-title="conn_status"></span>
+      <div class="statusbar-right">
+        <button id="langBtn" class="icon-btn lang-btn" title="Language / 语言">中</button>
+        <button id="queueBtn" class="icon-btn" title="待播清单" data-i18n-title="queue">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>
+        </button>
+        <button id="disconnectBtn" class="icon-btn" title="断开连接" data-i18n-title="disconnect">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div id="notRunning" class="notrunning hidden">
+      <div class="icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+      </div>
+      <p data-i18n="not_running">Apple Music 未运行</p>
+      <p class="hint" data-i18n="auto_start">正在自动启动</p>
+    </div>
+
+    <div id="nowPlaying">
+      <div class="cover-wrap">
+        <img id="cover" class="cover" alt="封面" data-i18n-title="cover" />
+        <div id="noCover" class="no-cover hidden">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+        </div>
+      </div>
+      <h2 id="title" class="title">—</h2>
+      <p id="artist" class="artist">—</p>
+      <p id="album" class="album hidden"></p>
+
+      <!-- 进度条：细条 + 隆起拖拽滑块，直观表现手的拖动 -->
+      <div class="progress-wrap">
+        <div id="progressBar" class="progress-bar">
+          <div id="progressFill" class="progress-fill"></div>
+          <div id="progressThumb" class="progress-thumb"></div>
+        </div>
+        <div class="time-row">
+          <span id="curTime">0:00</span>
+          <span id="durTime">0:00</span>
+        </div>
+      </div>
+
+      <!-- 播放控制：随机(左) 上一首 播放/暂停 下一首 循环(右) -->
+      <div class="controls">
+        <button id="shuffleBtn" class="ctrl-btn small" title="随机播放" data-i18n-title="shuffle">
+          <svg id="shuffleIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
+        </button>
+        <button id="prevBtn" class="ctrl-btn" title="上一首" data-i18n-title="prev">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+        </button>
+        <button id="toggleBtn" class="ctrl-btn main" title="播放/暂停" data-i18n-title="play_pause">
+          <svg id="playIcon" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          <svg id="pauseIcon" viewBox="0 0 24 24" fill="currentColor" style="display:none"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+        </button>
+        <button id="nextBtn" class="ctrl-btn" title="下一首" data-i18n-title="next">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>
+        </button>
+        <button id="repeatBtn" class="ctrl-btn small" title="循环" data-i18n-title="repeat">
+          <svg id="repeatIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 014-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 01-4 4H3"/></svg>
+          <!-- 单曲循环的数字 1 角标 -->
+          <span id="repeatOne" class="repeat-one hidden">1</span>
+        </button>
+      </div>
+
+      <!-- 音量滑条（保持原有 range，简洁） -->
+      <div class="volume-row">
+        <svg class="vol-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M11 5L6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 010 7"/></svg>
+        <input id="volumeBar" type="range" min="0" max="100" value="30" />
+        <svg class="vol-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M11 5L6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 010 7"/><path d="M18.5 5.5a9 9 0 010 13"/></svg>
+      </div>
+
+      <p id="capNote" class="cap-note"></p>
+    </div>
+
+    <!-- 队列面板（覆盖层）：待播清单 / 历史记录 -->
+    <div id="queuePanel" class="queue-panel hidden">
+      <div class="queue-header">
+        <button id="queueCloseBtn" class="icon-btn" title="关闭" data-i18n-title="close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+        </button>
+        <div class="queue-title" data-i18n="queue">待播清单</div>
+        <div class="queue-header-spacer"></div>
+      </div>
+
+      <!-- 分段控件：待播 / 历史 -->
+      <div class="segmented">
+        <button id="segUpNext" class="seg-btn active" data-i18n="queue">待播清单</button>
+        <button id="segHistory" class="seg-btn" data-i18n="history">历史记录</button>
+      </div>
+
+      <div id="queueList" class="queue-list">
+        <!-- 动态填充 -->
+      </div>
+      <p id="queueNote" class="queue-note hidden"></p>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

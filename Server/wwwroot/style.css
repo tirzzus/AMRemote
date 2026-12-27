@@ -1,0 +1,287 @@
+:root {
+  /* Apple Music 原生质感：深黑 + 单一强调红 */
+  --bg: #000000;
+  --surface: #1c1c1e;
+  --surface-2: #2c2c2e;
+  --hairline: rgba(255, 255, 255, 0.1);
+  --text-primary: #ffffff;
+  --text-secondary: #8e8e93;
+  --text-tertiary: #636366;
+  --accent: #fa2d48;
+  --radius-lg: 16px;
+  --radius-md: 12px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+html, body {
+  height: 100%;
+  background: var(--bg);
+  color: var(--text-primary);
+  font-family: -apple-system, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  overflow-x: clip;
+}
+
+.screen {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: calc(var(--safe-top) + 12px) 20px calc(var(--safe-bottom) + 16px);
+}
+.hidden { display: none !important; }
+
+/* ---------- 配对页 ---------- */
+.pair-box { margin: auto; width: 100%; max-width: 320px; text-align: center; }
+.pair-box h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+.pair-box .sub { color: var(--text-secondary); margin: 8px 0 28px; font-size: 15px; }
+.qr-box {
+  margin: 0 auto 24px; width: 200px; height: 200px;
+  background: #fff; border-radius: var(--radius-md);
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+}
+.qr-box canvas { width: 100%; height: 100%; }
+.qr-box .qr-fallback { color: #000; padding: 16px; text-align: center; }
+.qr-box .qr-fallback .pin { font-size: 22px; font-weight: 600; letter-spacing: 4px; margin-bottom: 8px; }
+.qr-box .qr-fallback .url { font-size: 12px; color: #666; word-break: break-all; }
+#pinInput {
+  width: 100%; padding: 16px; font-size: 24px; text-align: center;
+  letter-spacing: 10px; background: var(--surface); color: var(--text-primary);
+  border: 1px solid var(--hairline); border-radius: var(--radius-md);
+  outline: none; -webkit-appearance: none; font-variant-numeric: tabular-nums;
+}
+#pinInput:focus { border-color: var(--accent); }
+.btn-primary {
+  width: 100%; margin-top: 16px; padding: 16px; font-size: 17px; font-weight: 600;
+  background: var(--accent); color: #fff; border: none; border-radius: var(--radius-md);
+  cursor: pointer;
+}
+.btn-primary:active { opacity: 0.8; }
+.error { color: var(--accent); margin-top: 12px; font-size: 14px; }
+
+/* ---------- 主界面 ---------- */
+/* 状态栏：纯图标语言，无文字 */
+.statusbar {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 12px; height: 28px;
+}
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--text-tertiary); flex-shrink: 0; transition: background 0.3s; }
+.dot.ok { background: #30d158; }
+.dot.bad { background: var(--accent); }
+.dot.loading { background: var(--text-tertiary); animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 0%,100% { opacity: 0.4; } 50% { opacity: 1; } }
+
+.icon-btn {
+  background: none; border: none; color: var(--text-tertiary);
+  width: 28px; height: 28px; cursor: pointer; display: flex; align-items: center; justify-content: center;
+  border-radius: 50%;
+}
+.icon-btn:active { background: var(--surface-2); }
+.icon-btn svg { width: 20px; height: 20px; }
+
+.lang-btn {
+  font-size: 12px; font-weight: 600; color: var(--text-tertiary);
+  letter-spacing: 0.5px;
+}
+.lang-btn:hover { color: var(--text-primary); }
+
+.notrunning { margin: auto; text-align: center; color: var(--text-secondary); }
+.notrunning .icon { font-size: 48px; margin-bottom: 16px; opacity: 0.6; }
+.notrunning p { font-size: 17px; }
+.notrunning .hint { font-size: 13px; margin-top: 8px; color: var(--text-tertiary); }
+
+#nowPlaying { flex: 1; display: flex; flex-direction: column; }
+
+.cover-wrap {
+  position: relative; margin: 4px auto 20px;
+  width: min(74vw, 320px); aspect-ratio: 1;
+}
+.cover {
+  width: 100%; height: 100%; object-fit: cover;
+  border-radius: var(--radius-lg); display: block;
+  background: var(--surface);
+}
+.no-cover {
+  width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
+  background: var(--surface); border-radius: var(--radius-lg);
+}
+.no-cover svg { width: 72px; height: 72px; opacity: 0.4; }
+
+.title {
+  font-size: 24px; font-weight: 600; text-align: center;
+  line-height: 1.3; letter-spacing: -0.01em;
+  overflow-wrap: break-word; min-width: 0;
+}
+.artist { font-size: 16px; color: var(--text-secondary); text-align: center; margin-top: 4px; }
+.album { font-size: 13px; color: var(--text-tertiary); text-align: center; margin-top: 4px; }
+
+/* ---------- 进度条：细条 + 隆起拖拽滑块 ---------- */
+.progress-wrap { margin-top: 24px; }
+.progress-bar {
+  position: relative; width: 100%; height: 28px; /* 高度放大，容纳隆起的滑块 */
+  cursor: pointer;
+  display: flex; align-items: center;
+  touch-action: none;
+}
+/* 轨道 */
+.progress-bar::before {
+  content: ''; position: absolute; left: 0; right: 0; top: 50%;
+  height: 6px; transform: translateY(-50%);
+  background: var(--surface-2); border-radius: 3px;
+}
+/* 已播放填充 */
+.progress-fill {
+  position: absolute; left: 0; top: 50%;
+  height: 6px; transform: translateY(-50%);
+  background: var(--accent); border-radius: 3px;
+  width: 0%; pointer-events: none;
+}
+/* 隆起拖拽滑块：圆形凸起，模拟 Apple Music 的 scrubber 抓手 */
+.progress-thumb {
+  position: absolute; top: 50%;
+  width: 18px; height: 18px; border-radius: 50%;
+  background: #fff;
+  transform: translate(-50%, -50%);
+  left: 0%;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.5);
+  pointer-events: none;
+  transition: left 0.05s linear;
+}
+.progress-bar.dragging .progress-thumb {
+  width: 22px; height: 22px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.6);
+}
+
+.time-row {
+  display: flex; justify-content: space-between;
+  font-size: 12px; color: var(--text-tertiary); margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 播放控制 ---------- */
+.controls {
+  display: flex; justify-content: center; align-items: center; gap: 20px; margin-top: 20px;
+}
+.ctrl-btn {
+  width: 56px; height: 56px; border-radius: 50%;
+  background: transparent; color: var(--text-primary); border: none;
+  cursor: pointer; display: flex; align-items: center; justify-content: center;
+  position: relative;
+}
+.ctrl-btn svg { width: 32px; height: 32px; }
+.ctrl-btn.main {
+  width: 68px; height: 68px;
+  background: var(--surface-2); border-radius: 50%;
+}
+.ctrl-btn.main svg { width: 30px; height: 30px; }
+.ctrl-btn:active { opacity: 0.6; }
+.ctrl-btn:disabled { opacity: 0.3; }
+.ctrl-btn.small { width: 44px; height: 44px; }
+.ctrl-btn.small svg { width: 22px; height: 22px; }
+.ctrl-btn.active { color: var(--accent); }
+
+/* 单曲循环的数字 "1" 角标（Apple Music 风格） */
+.repeat-one {
+  position: absolute; top: 2px; right: 2px;
+  font-size: 10px; font-weight: 700; color: var(--accent);
+  line-height: 1; pointer-events: none;
+}
+
+/* ---------- 音量 ---------- */
+.volume-row { display: flex; align-items: center; gap: 12px; margin-top: 24px; padding: 0 4px; }
+.volume-row .vol-icon { width: 20px; height: 20px; color: var(--text-tertiary); flex-shrink: 0; }
+#volumeBar {
+  flex: 1; -webkit-appearance: none; height: 4px;
+  background: var(--surface-2); border-radius: 2px; outline: none;
+}
+#volumeBar::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 16px; height: 16px;
+  border-radius: 50%; background: var(--text-primary); cursor: pointer;
+}
+#volumeBar::-moz-range-thumb {
+  width: 16px; height: 16px; border-radius: 50%;
+  background: var(--text-primary); cursor: pointer; border: none;
+}
+
+.cap-note {
+  margin-top: auto; padding-top: 16px;
+  text-align: center; font-size: 12px; color: var(--text-tertiary);
+}
+
+/* ---------- 队列面板（待播清单 / 历史记录） ---------- */
+.statusbar-right { display: flex; align-items: center; gap: 4px; }
+
+.queue-panel {
+  position: fixed; inset: 0; z-index: 20;
+  background: var(--bg);
+  display: flex; flex-direction: column;
+  padding: calc(var(--safe-top) + 12px) 20px calc(var(--safe-bottom) + 16px);
+  animation: slideUp 0.22s ease;
+}
+@keyframes slideUp {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
+.queue-header {
+  display: flex; align-items: center; justify-content: space-between;
+  height: 28px; margin-bottom: 12px;
+}
+.queue-title { font-size: 16px; font-weight: 600; }
+.queue-header-spacer { width: 28px; flex-shrink: 0; }
+
+/* 分段控件：待播清单 / 历史记录 */
+.segmented {
+  display: flex; background: var(--surface); border-radius: 10px;
+  padding: 3px; margin-bottom: 16px;
+}
+.seg-btn {
+  flex: 1; padding: 8px 0; font-size: 14px; font-weight: 500;
+  color: var(--text-secondary); background: none; border: none;
+  border-radius: 8px; cursor: pointer; transition: all 0.2s;
+}
+.seg-btn.active {
+  background: var(--surface-2); color: var(--text-primary);
+  font-weight: 600;
+}
+
+.queue-list {
+  flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  margin: 0 -8px;
+}
+.queue-item {
+  display: flex; align-items: center; gap: 14px;
+  padding: 12px 8px; border-radius: 10px; cursor: pointer;
+  transition: background 0.15s;
+}
+.queue-item:active { background: var(--surface-2); }
+.queue-item .qi-num {
+  width: 22px; text-align: center; flex-shrink: 0;
+  font-size: 14px; color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.queue-item .qi-info { flex: 1; min-width: 0; }
+.queue-item .qi-title {
+  font-size: 15px; font-weight: 500; color: var(--text-primary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.queue-item .qi-artist {
+  font-size: 13px; color: var(--text-secondary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;
+}
+.queue-item .qi-dur {
+  font-size: 13px; color: var(--text-tertiary); flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+/* 当前播放项高亮 */
+.queue-item.playing .qi-title { color: var(--accent); }
+.queue-item.playing .qi-num { color: var(--accent); }
+
+.queue-note {
+  text-align: center; font-size: 13px; color: var(--text-tertiary);
+  padding: 24px 0;
+}
