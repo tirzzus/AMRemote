@@ -371,10 +371,10 @@ public static class Program
                                 {
                                     switched = await WaitForTrackSwitchAsync(ptitleStr, beforeTitle, 32);
                                 }
-                                // 即使未确认，双击已经发出，仍视为「已尝试点播」（不误报失败）
+                                // 即使未确认，操作已经发出，仍视为「已尝试点播」（不误报失败）
                                 if (!switched)
                                 {
-                                    err = "已双击，但未能确认切歌（Apple Music 窗口可能被遮挡或反应较慢）";
+                                    err = "已选中并回车，但未能确认切歌（Apple Music 窗口可能被遮挡或反应较慢）";
                                 }
                             }
                         }
@@ -408,7 +408,8 @@ public static class Program
     }
 
     /// <summary>
-    /// 轮询等待「切到了目标歌曲」：SMTC 标题变化（或标题匹配目标）即视为成功。
+    /// 轮询等待「切到了目标歌曲」：SMTC 标题匹配目标才视为成功。
+    /// 注意：不能把「标题变了」当成功 —— 曾经误报，实际播了别的歌。
     /// 最多等 tries × 250ms。
     /// </summary>
     private static async Task<bool> WaitForTrackSwitchAsync(string targetTitle, string beforeTitle, int tries)
@@ -418,10 +419,21 @@ public static class Program
             await Task.Delay(250);
             var snap = await _smtc.GetSnapshotAsync();
             if (snap == null || string.IsNullOrEmpty(snap.Title)) continue;
-            // 标题变成目标歌（或至少变了）即视为切歌成功
-            if (snap.Title == targetTitle || snap.Title != beforeTitle)
-                return true;
+            if (TitleMatches(snap.Title, targetTitle)) return true;
         }
+        return false;
+    }
+
+    /// <summary>标题匹配：忽略大小写 + 长标题截断容错（SMTC 可能截断）。</summary>
+    private static bool TitleMatches(string a, string b)
+    {
+        a = (a ?? "").Trim();
+        b = (b ?? "").Trim();
+        if (a.Length == 0 || b.Length == 0) return false;
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
+        if (a.Length >= 8 && b.Length >= 8 &&
+            (a.Contains(b, StringComparison.OrdinalIgnoreCase) || b.Contains(a, StringComparison.OrdinalIgnoreCase)))
+            return true;
         return false;
     }
 

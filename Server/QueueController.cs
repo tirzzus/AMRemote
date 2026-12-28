@@ -325,6 +325,19 @@ public static class QueueController
 
                     // 取双击坐标：此时坐标由「刚读取的列表项」实时算出，是最新位置
                     var rect = it.Current.BoundingRectangle;
+                    if (rect.IsEmpty || rect.Width < 10 || rect.Height < 10)
+                    {
+                        // 历史记录 200 项是虚拟化列表：滚出可视区域的项 BoundingRectangle 为空，
+                        // 但 ScrollItemPattern 仍可用 → 先滚入视区，再取坐标
+                        Log($"[{tabName}] 项在视区外（矩形 {rect.Width}x{rect.Height}）→ 滚入视区");
+                        var el = ScrollItemIntoView(list, it, title, artist, tabName);
+                        if (el == null)
+                        {
+                            Log("滚入视区失败 → InvalidCoordinate");
+                            return PlayResult.InvalidCoordinate;
+                        }
+                        rect = el.Current.BoundingRectangle;
+                    }
                     if (rect.IsEmpty) { Log("坐标为空 → InvalidCoordinate"); return PlayResult.InvalidCoordinate; }
 
                     // 坐标必须严格落在该列表项的矩形内（防 DPI/滚动导致算出屏幕外的点）
@@ -342,23 +355,25 @@ public static class QueueController
                         return PlayResult.InvalidCoordinate;
                     }
 
-                    // 双击前最后确认：窗口必须在前台（否则鼠标点击会落到别的窗口/控件上）
+                    // 点击前最后确认：窗口必须在前台（否则鼠标点击会落到别的窗口/控件上）
                     var fgHwnd = (IntPtr)win.Current.NativeWindowHandle;
                     SetForegroundWindow(fgHwnd);
                     Thread.Sleep(150);
                     if (GetForegroundWindow() != fgHwnd)
                     {
-                        Log("双击前窗口未在前台 → WindowNotFound（放弃点击，避免误点）");
+                        Log("点击前窗口未在前台 → WindowNotFound（放弃点击，避免误点）");
                         return PlayResult.WindowNotFound;
                     }
 
-                    Log($"在 [{tabName}] 找到曲目 '{track.Title}'，双击坐标 ({cx},{cy})");
-                    if (!DoubleClick(cx, cy))
+                    // 实测（专辑播放中）：双击历史行不触发播放，只有「单击选中 + Enter」才播。
+                    // 流程：单击行 → SelectionItemPattern 确认 IsSelected → 前台校验 → Enter。
+                    Log($"在 [{tabName}] 找到曲目 '{track.Title}'，单击选中+Enter 坐标 ({cx},{cy})");
+                    if (!SelectItemAndPressEnter(it, cx, cy, fgHwnd))
                     {
-                        Log("双击未能完成（鼠标未到位）→ Failed");
+                        Log("选中+Enter 未完成 → Failed");
                         return PlayResult.Failed;
                     }
-                    Log("双击已发出 → Ok");
+                    Log("单击选中 + Enter 已发出 → Ok");
                     return PlayResult.Ok;
                 }
             }
@@ -370,6 +385,92 @@ public static class QueueController
             Log($"异常: {ex.Message} → Failed");
             return PlayResult.Failed;
         }
+    }
+
+    /// <summary>
+    /// 把命中的列表项滚入可视区域，返回可用的元素引用（取不到有效 rect 时返回 null）。
+    /// 历史记录可达 200 项，超出视区的项被虚拟化，BoundingRectangle 为空，
+    /// 必须用 ScrollItemPattern.ScrollIntoView() 滚过去才能拿到真实坐标。
+    /// 滚动后等待动画停稳（连续两次读到相同矩形）再返回，避免点到滚动中的位置。
+    /// </summary>
+    private static AutomationElement? ScrollItemIntoView(AutomationElement list, AutomationElement item,
+        string title, string artist, string tabName)
+    {
+        for (int attempt = 1; attempt <= 5; attempt++)
+        {
+            try
+            {
+                if (item.TryGetCurrentPattern(ScrollItemPattern.Pattern, out var po) && po is ScrollItemPattern sip)
+                {
+                    sip.ScrollIntoView();
+                }
+                else if (item.TryGetCurrentPattern(VirtualizedItemPattern.Pattern, out var vp) && vp is VirtualizedItemPattern vip)
+                {
+                    vip.Realize();
+                }
+                else
+                {
+                    Log($"[{tabName}] 该项不支持 ScrollItem/Virtualized 模式");
+                    return null;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"[{tabName}] 滚动第 {attempt} 次异常: {ex.Message}");
+            }
+
+            Thread.Sleep(400);
+
+            try
+            {
+                var r = item.Current.BoundingRectangle;
+                if (!r.IsEmpty && r.Width >= 10 && r.Height >= 10)
+                {
+                    // 等位置稳定（防惯性滚动动画未停）
+                    Thread.Sleep(250);
+                    var r2 = item.Current.BoundingRectangle;
+                    if (!r2.IsEmpty && Math.Abs(r2.X - r.X) < 2 && Math.Abs(r2.Y - r.Y) < 2)
+                    {
+                        Log($"[{tabName}] 已滚入视区，矩形 ({r2.X},{r2.Y},{r2.Width}x{r2.Height})");
+                        return item;
+                    }
+                    Log($"[{tabName}] 滚动动画中 (try {attempt}): ({r.X},{r.Y}) → ({r2.X},{r2.Y})");
+                    continue;
+                }
+                Log($"[{tabName}] 滚动后矩形仍无效 (try {attempt}): {r.Width}x{r.Height}");
+            }
+            catch (Exception ex)
+            {
+                // 滚动可能导致虚拟化项引用失效 → 从最新列表快照重新定位该项
+                Log($"[{tabName}] 滚动后读矩形失败: {ex.Message} → 重新定位");
+                item = FindMatchInList(list, title, artist) ?? item;
+            }
+        }
+        Log($"[{tabName}] 5 次尝试后仍未能将项滚入视区");
+        return null;
+    }
+
+    /// <summary>在列表当前快照中重新找到匹配 title+artist 的项。</summary>
+    private static AutomationElement? FindMatchInList(AutomationElement list, string title, string artist)
+    {
+        try
+        {
+            var items = list.FindAll(TreeScope.Children, Condition.TrueCondition);
+            foreach (AutomationElement cand in items)
+            {
+                string cn = cand.Current.Name ?? "";
+                if (!cn.Contains(title, StringComparison.OrdinalIgnoreCase)) continue;
+                var t = ParseTrackFromListItem(cand);
+                if (t == null) continue;
+                if (!string.Equals(t.Title, title, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.IsNullOrEmpty(artist) &&
+                    !t.Artist.Contains(artist, StringComparison.OrdinalIgnoreCase) &&
+                    !artist.Contains(t.Artist, StringComparison.OrdinalIgnoreCase)) continue;
+                return cand;
+            }
+        }
+        catch { }
+        return null;
     }
 
     /// <summary>
@@ -541,6 +642,71 @@ public static class QueueController
         Thread.Sleep(40);
         mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
         return true;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    private const byte VK_RETURN = 0x0D;
+    private const uint KEYEVENTF_KEYUP = 0x0002;
+
+    /// <summary>
+    /// 点播动作：单击该列表项（选中）→ 确认 SelectionItemPattern.IsSelected == true → Enter 播放。
+    /// 实测：在「专辑播放中」的历史记录里，双击不触发播放，只有选中后按 Enter 才播。
+    /// 每步都有校验，任一步失败即返回 false，不盲发按键。
+    /// </summary>
+    private static bool SelectItemAndPressEnter(AutomationElement item, int cx, int cy, IntPtr hwnd)
+    {
+        // 1) 单击选中（Click 内部有鼠标到位校验）
+        if (!Click(cx, cy))
+        {
+            Log("单击未完成（鼠标未到位）");
+            return false;
+        }
+        Thread.Sleep(250);
+
+        // 2) 确认「已选中」—— 这是 Enter 能播该曲的前提
+        bool selected = IsSelected(item);
+        if (!selected)
+        {
+            Log("单击后未确认选中 → 重试一次单击");
+            if (!Click(cx, cy)) return false;
+            Thread.Sleep(300);
+            selected = IsSelected(item);
+        }
+        if (!selected)
+        {
+            Log("两次单击后目标项仍未选中 → Failed");
+            return false;
+        }
+        Log("目标项已选中（IsSelected=True）");
+
+        // 3) 发 Enter 前再次确认窗口仍在前台（避免按键落到别的窗口）
+        if (GetForegroundWindow() != hwnd)
+        {
+            Log("Enter 前窗口已不在前台 → Failed（不盲发按键）");
+            return false;
+        }
+        PressEnter();
+        return true;
+    }
+
+    private static bool IsSelected(AutomationElement item)
+    {
+        try
+        {
+            if (item.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var po) && po is SelectionItemPattern sip)
+                return sip.Current.IsSelected;
+        }
+        catch (Exception ex) { Log($"读选中状态异常: {ex.Message}"); }
+        return false;
+    }
+
+    private static void PressEnter()
+    {
+        keybd_event(VK_RETURN, 0, 0, UIntPtr.Zero);
+        Thread.Sleep(40);
+        keybd_event(VK_RETURN, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
     }
 
     /// <summary>
