@@ -310,21 +310,11 @@ public static class QueueController
 
                 foreach (AutomationElement it in items)
                 {
-                    // 快速过滤：先读 Name 属性（便宜），不包含目标歌名就跳过（避免解析 200 项）
-                    string quickName = it.Current.Name ?? "";
-                    if (!quickName.Contains(title, StringComparison.OrdinalIgnoreCase))
-                        continue;
+                    if (!ItemMatches(it, title, artist, out var track) || track == null) continue;
 
-                    var track = ParseTrackFromListItem(it);
-                    if (track == null) continue;
-                    if (!string.Equals(track.Title, title, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (!string.IsNullOrEmpty(artist) &&
-                        !track.Artist.Contains(artist, StringComparison.OrdinalIgnoreCase) &&
-                        !artist.Contains(track.Artist, StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    // 取双击坐标：此时坐标由「刚读取的列表项」实时算出，是最新位置
-                    var rect = it.Current.BoundingRectangle;
+                    // 取可用元素引用：若在视区外先滚入视区（滚动后虚拟化容器会被复用，必须换新引用）
+                    AutomationElement target = it;
+                    var rect = target.Current.BoundingRectangle;
                     if (rect.IsEmpty || rect.Width < 10 || rect.Height < 10)
                     {
                         // 历史记录 200 项是虚拟化列表：滚出可视区域的项 BoundingRectangle 为空，
@@ -336,7 +326,8 @@ public static class QueueController
                             Log("滚入视区失败 → InvalidCoordinate");
                             return PlayResult.InvalidCoordinate;
                         }
-                        rect = el.Current.BoundingRectangle;
+                        target = el;
+                        rect = target.Current.BoundingRectangle;
                     }
                     if (rect.IsEmpty) { Log("坐标为空 → InvalidCoordinate"); return PlayResult.InvalidCoordinate; }
 
@@ -366,9 +357,9 @@ public static class QueueController
                     }
 
                     // 实测（专辑播放中）：双击历史行不触发播放，只有「单击选中 + Enter」才播。
-                    // 流程：单击行 → SelectionItemPattern 确认 IsSelected → 前台校验 → Enter。
+                    // 流程：单击行 → 确认实际选中的就是目标（SelectionPattern 查名字）→ 前台校验 → Enter。
                     Log($"在 [{tabName}] 找到曲目 '{track.Title}'，单击选中+Enter 坐标 ({cx},{cy})");
-                    if (!SelectItemAndPressEnter(it, cx, cy, fgHwnd))
+                    if (!SelectItemAndPressEnter(list, target, title, artist, cx, cy, (IntPtr)win.Current.NativeWindowHandle, tabName))
                     {
                         Log("选中+Enter 未完成 → Failed");
                         return PlayResult.Failed;
@@ -431,8 +422,20 @@ public static class QueueController
                     var r2 = item.Current.BoundingRectangle;
                     if (!r2.IsEmpty && Math.Abs(r2.X - r.X) < 2 && Math.Abs(r2.Y - r.Y) < 2)
                     {
-                        Log($"[{tabName}] 已滚入视区，矩形 ({r2.X},{r2.Y},{r2.Width}x{r2.Height})");
-                        return item;
+                        // 滚动会触发 WinUI 虚拟化容器回收复用：旧引用可能已映射到别的行，
+                        // 必须从最新快照按内容重新定位，拿到「此刻确实对应目标」的新引用再点击
+                        var fresh = FindMatchInList(list, title, artist);
+                        if (fresh != null)
+                        {
+                            var fr = fresh.Current.BoundingRectangle;
+                            if (!fr.IsEmpty && fr.Width >= 10 && fr.Height >= 10)
+                            {
+                                Log($"[{tabName}] 已滚入视区，矩形 ({fr.X},{fr.Y},{fr.Width}x{fr.Height})");
+                                return fresh;
+                            }
+                        }
+                        Log($"[{tabName}] 已滚入视区但重新定位不稳定 (try {attempt})，继续等");
+                        continue;
                     }
                     Log($"[{tabName}] 滚动动画中 (try {attempt}): ({r.X},{r.Y}) → ({r2.X},{r2.Y})");
                     continue;
@@ -450,6 +453,27 @@ public static class QueueController
         return null;
     }
 
+    /// <summary>判断列表项是否为 title+artist 对应的曲目（并解析出 track）。</summary>
+    private static bool ItemMatches(AutomationElement item, string title, string artist, out QueueTrack? track)
+    {
+        track = null;
+        try
+        {
+            // 快速过滤：先读 Name（便宜），不含目标歌名直接跳过，避免解析 200 项
+            string nm = item.Current.Name ?? "";
+            if (!nm.Contains(title, StringComparison.OrdinalIgnoreCase)) return false;
+            var t = ParseTrackFromListItem(item);
+            if (t == null) return false;
+            if (!string.Equals(t.Title, title, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.IsNullOrEmpty(artist) &&
+                !t.Artist.Contains(artist, StringComparison.OrdinalIgnoreCase) &&
+                !artist.Contains(t.Artist, StringComparison.OrdinalIgnoreCase)) return false;
+            track = t;
+            return true;
+        }
+        catch { return false; }
+    }
+
     /// <summary>在列表当前快照中重新找到匹配 title+artist 的项。</summary>
     private static AutomationElement? FindMatchInList(AutomationElement list, string title, string artist)
     {
@@ -458,15 +482,7 @@ public static class QueueController
             var items = list.FindAll(TreeScope.Children, Condition.TrueCondition);
             foreach (AutomationElement cand in items)
             {
-                string cn = cand.Current.Name ?? "";
-                if (!cn.Contains(title, StringComparison.OrdinalIgnoreCase)) continue;
-                var t = ParseTrackFromListItem(cand);
-                if (t == null) continue;
-                if (!string.Equals(t.Title, title, StringComparison.OrdinalIgnoreCase)) continue;
-                if (!string.IsNullOrEmpty(artist) &&
-                    !t.Artist.Contains(artist, StringComparison.OrdinalIgnoreCase) &&
-                    !artist.Contains(t.Artist, StringComparison.OrdinalIgnoreCase)) continue;
-                return cand;
+                if (ItemMatches(cand, title, artist, out _)) return cand;
             }
         }
         catch { }
@@ -651,44 +667,118 @@ public static class QueueController
     private const uint KEYEVENTF_KEYUP = 0x0002;
 
     /// <summary>
-    /// 点播动作：单击该列表项（选中）→ 确认 SelectionItemPattern.IsSelected == true → Enter 播放。
+    /// 点播动作：单击该列表项（选中）→ 用 SelectionPattern 查「实际被选中的是谁」并核对是目标曲目 → Enter 播放。
     /// 实测：在「专辑播放中」的历史记录里，双击不触发播放，只有选中后按 Enter 才播。
-    /// 每步都有校验，任一步失败即返回 false，不盲发按键。
+    /// 关键防线：WinUI 虚拟化容器会回收复用，旧元素引用可能映射到相邻行 → 点完必须查真实选中项，
+    /// 若不是目标就绝不按 Enter，而是重新定位重来（最多 3 轮）。
     /// </summary>
-    private static bool SelectItemAndPressEnter(AutomationElement item, int cx, int cy, IntPtr hwnd)
+    private static bool SelectItemAndPressEnter(AutomationElement list, AutomationElement item,
+        string title, string artist, int cx, int cy, IntPtr hwnd, string tabName)
     {
-        // 1) 单击选中（Click 内部有鼠标到位校验）
-        if (!Click(cx, cy))
+        for (int attempt = 1; attempt <= 3; attempt++)
         {
-            Log("单击未完成（鼠标未到位）");
-            return false;
-        }
-        Thread.Sleep(250);
+            if (attempt > 1)
+            {
+                // 上一轮选中的不是目标 → 重新从列表定位目标、重取坐标
+                var fresh = FindMatchInList(list, title, artist);
+                if (fresh == null) { Log("重新定位不到目标项 → Failed"); return false; }
+                var r = fresh.Current.BoundingRectangle;
+                if (r.IsEmpty || r.Width < 10 || r.Height < 10)
+                {
+                    var el2 = ScrollItemIntoView(list, fresh, title, artist, tabName);
+                    if (el2 == null) { Log("重新滚动失败 → Failed"); return false; }
+                    fresh = el2;
+                    r = fresh.Current.BoundingRectangle;
+                }
+                if (r.IsEmpty || r.Width < 10 || r.Height < 10) { Log("重定位后坐标无效 → Failed"); return false; }
+                item = fresh;
+                cx = (int)(r.X + r.Width / 2);
+                cy = (int)(r.Y + r.Height / 2);
+                Log($"重试第 {attempt} 轮：重新定位目标 → 点击 ({cx},{cy})");
+            }
 
-        // 2) 确认「已选中」—— 这是 Enter 能播该曲的前提
-        bool selected = IsSelected(item);
-        if (!selected)
-        {
-            Log("单击后未确认选中 → 重试一次单击");
-            if (!Click(cx, cy)) return false;
+            // 1) 确认窗口在前台
+            if (GetForegroundWindow() != hwnd)
+            {
+                SetForegroundWindow(hwnd);
+                Thread.Sleep(150);
+            }
+            if (GetForegroundWindow() != hwnd) { Log("点击前窗口不在前台 → Failed"); return false; }
+
+            // 2) 单击选中（Click 内部有鼠标到位校验）
+            if (!Click(cx, cy)) { Log("单击未完成（鼠标未到位）"); return false; }
             Thread.Sleep(300);
-            selected = IsSelected(item);
-        }
-        if (!selected)
-        {
-            Log("两次单击后目标项仍未选中 → Failed");
-            return false;
-        }
-        Log("目标项已选中（IsSelected=True）");
 
-        // 3) 发 Enter 前再次确认窗口仍在前台（避免按键落到别的窗口）
-        if (GetForegroundWindow() != hwnd)
-        {
-            Log("Enter 前窗口已不在前台 → Failed（不盲发按键）");
-            return false;
+            // 3) 快速确认：引用本身 IsSelected
+            if (!IsSelected(item))
+            {
+                Log("单击后引用未显示选中 → 再点一次");
+                if (!Click(cx, cy)) return false;
+                Thread.Sleep(300);
+            }
+
+            // 4) 关键校验：查全列表「实际被选中的是谁」，必须就是目标曲目（防虚拟化错行）
+            string selName = GetSelectedItemName(list, out QueueTrack? selTrack);
+            Log($"实际选中项: '{(selName.Length > 70 ? selName.Substring(0, 70) : selName)}'");
+            bool ok = selTrack != null &&
+                      string.Equals(selTrack.Title, title, StringComparison.OrdinalIgnoreCase) &&
+                      (string.IsNullOrEmpty(artist) ||
+                       selTrack.Artist.Contains(artist, StringComparison.OrdinalIgnoreCase) ||
+                       artist.Contains(selTrack.Artist, StringComparison.OrdinalIgnoreCase));
+            if (!ok)
+            {
+                Log($"选中的不是目标 '{title}' → 不按 Enter，重试");
+                continue;
+            }
+
+            // 5) Enter 前再次确认窗口仍在前台（避免按键落到别的窗口）
+            if (GetForegroundWindow() != hwnd)
+            {
+                Log("Enter 前窗口已不在前台 → Failed（不盲发按键）");
+                return false;
+            }
+            Log("已确认选中目标曲目 → 发 Enter");
+            PressEnter();
+            return true;
         }
-        PressEnter();
-        return true;
+        Log("3 轮后仍未能选中正确曲目 → Failed");
+        return false;
+    }
+
+    /// <summary>用 SelectionPattern 拿到当前真正被选中的列表项，返回其 Name 并解析曲目。</summary>
+    private static string GetSelectedItemName(AutomationElement list, out QueueTrack? track)
+    {
+        track = null;
+        try
+        {
+            if (list.TryGetCurrentPattern(SelectionPattern.Pattern, out var po) && po is SelectionPattern sp)
+            {
+                var sel = sp.Current.GetSelection();
+                if (sel != null && sel.Length > 0)
+                {
+                    var el = sel[0];
+                    track = ParseTrackFromListItem(el);
+                    return el.Current.Name ?? "";
+                }
+            }
+        }
+        catch (Exception ex) { Log($"SelectionPattern 查询异常: {ex.Message}"); }
+
+        // 兜底：逐项查 IsSelected
+        try
+        {
+            var items = list.FindAll(TreeScope.Children, Condition.TrueCondition);
+            foreach (AutomationElement e in items)
+            {
+                if (e.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var p2) && p2 is SelectionItemPattern s2 && s2.Current.IsSelected)
+                {
+                    track = ParseTrackFromListItem(e);
+                    return e.Current.Name ?? "";
+                }
+            }
+        }
+        catch { }
+        return "";
     }
 
     private static bool IsSelected(AutomationElement item)
