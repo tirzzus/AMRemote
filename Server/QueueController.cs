@@ -326,20 +326,38 @@ public static class QueueController
                     // 取双击坐标：此时坐标由「刚读取的列表项」实时算出，是最新位置
                     var rect = it.Current.BoundingRectangle;
                     if (rect.IsEmpty) { Log("坐标为空 → InvalidCoordinate"); return PlayResult.InvalidCoordinate; }
+
+                    // 坐标必须严格落在该列表项的矩形内（防 DPI/滚动导致算出屏幕外的点）
+                    if (rect.Width < 10 || rect.Height < 10)
+                    {
+                        Log($"列表项矩形过小 ({rect.Width}x{rect.Height}) → 疑似已滚出可视区域");
+                        return PlayResult.InvalidCoordinate;
+                    }
                     int cx = (int)(rect.X + rect.Width / 2);
                     int cy = (int)(rect.Y + rect.Height / 2);
-                    if (cx < 0 || cy < 0 || cx > 10000 || cy > 10000)
+                    if (cx < 0 || cy < 0 || cx > 10000 || cy > 10000 ||
+                        cx < rect.X || cx > rect.X + rect.Width || cy < rect.Y || cy > rect.Y + rect.Height)
                     {
-                        Log($"坐标无效 ({cx},{cy}) → InvalidCoordinate"); return PlayResult.InvalidCoordinate;
+                        Log($"坐标 ({cx},{cy}) 不在列表项矩形 ({rect.X},{rect.Y},{rect.Width}x{rect.Height}) 内 → InvalidCoordinate");
+                        return PlayResult.InvalidCoordinate;
                     }
 
-                    // 双击前最后确认前台
+                    // 双击前最后确认：窗口必须在前台（否则鼠标点击会落到别的窗口/控件上）
                     var fgHwnd = (IntPtr)win.Current.NativeWindowHandle;
                     SetForegroundWindow(fgHwnd);
                     Thread.Sleep(150);
+                    if (GetForegroundWindow() != fgHwnd)
+                    {
+                        Log("双击前窗口未在前台 → WindowNotFound（放弃点击，避免误点）");
+                        return PlayResult.WindowNotFound;
+                    }
 
                     Log($"在 [{tabName}] 找到曲目 '{track.Title}'，双击坐标 ({cx},{cy})");
-                    DoubleClick(cx, cy);
+                    if (!DoubleClick(cx, cy))
+                    {
+                        Log("双击未能完成（鼠标未到位）→ Failed");
+                        return PlayResult.Failed;
+                    }
                     Log("双击已发出 → Ok");
                     return PlayResult.Ok;
                 }
@@ -466,6 +484,14 @@ public static class QueueController
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out POINT lpPoint);
+
+    private struct POINT { public int X; public int Y; }
+
+    [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
     private static readonly IntPtr HWND_TOP = IntPtr.Zero;
@@ -496,19 +522,36 @@ public static class QueueController
         catch { }
     }
 
-    private static void Click(int x, int y)
+    /// <summary>
+    /// 单次点击：SetCursorPos 后回读坐标校验（防止 DPI/系统把鼠标移到别处），
+    /// 确认到位后才发左键，避免「点到别的控件」。
+    /// 返回是否成功点击。
+    /// </summary>
+    private static bool Click(int x, int y)
     {
         SetCursorPos(x, y);
         Thread.Sleep(60);
+        // 回读鼠标位置：必须确实到了目标点（允许 2px 误差）
+        if (!GetCursorPos(out var p) || Math.Abs(p.X - x) > 2 || Math.Abs(p.Y - y) > 2)
+        {
+            Log($"鼠标未到位（期望 {x},{y} 实际 {p.X},{p.Y}），放弃点击");
+            return false;
+        }
         mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
         Thread.Sleep(40);
         mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+        return true;
     }
 
-    private static void DoubleClick(int x, int y)
+    /// <summary>
+    /// 模拟双击。第一击前校验鼠标到位，失败则不继续（防止乱点）。
+    /// 返回是否真正发出了两次点击。
+    /// </summary>
+    private static bool DoubleClick(int x, int y)
     {
-        Click(x, y);
+        if (!Click(x, y)) return false;
         Thread.Sleep(60); // 双击间隔
-        Click(x, y);
+        if (!Click(x, y)) return false;
+        return true;
     }
 }
